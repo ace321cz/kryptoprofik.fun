@@ -171,6 +171,7 @@ code,.font-mono{overflow-wrap:anywhere}
 .border-amber-400{border-color:rgb(251 191 36)}
 .text-amber-300{color:rgb(252 211 77)}
 .bg-amber-400\/10{background-color:rgb(251 191 36 / .1)}
+.bg-amber-400{--tw-bg-opacity:1;background-color:rgb(251 191 36/var(--tw-bg-opacity,1))}
 .w-2{width:.5rem}
 .opacity-0{opacity:0}
 .group:hover .group-hover\:opacity-100{opacity:1}
@@ -229,5 +230,19 @@ code,.font-mono{overflow-wrap:anywhere}
 .kp-news-prose ol{list-style:decimal;padding-left:1.25rem;margin:.25rem 0}
 .kp-news-prose s{opacity:.7}
 .kp-chat-mine-rich a{color:#fff;text-decoration-color:rgba(255,255,255,.65)}
+.bg-amber-700\/15{background-color:rgba(180,83,9,.15)}
+.text-amber-600{color:rgb(217 119 6)}
+.border-amber-700\/30{border-color:rgba(180,83,9,.3)}
+.bg-slate-400\/15{background-color:rgba(148,163,184,.15)}
+.border-slate-400\/30{border-color:rgba(148,163,184,.3)}
+.bg-amber-400\/15{background-color:rgba(251,191,36,.15)}
+.border-amber-400\/30{border-color:rgba(251,191,36,.3)}
+.bg-brand-accent\/5{background-color:rgb(16 185 129/.05)}
+.bg-brand-accent\/15{background-color:rgb(16 185 129/.15)}
+.border-brand-accent\/30{border-color:rgb(16 185 129/.3)}
+.bg-rose-500\/10{background-color:rgb(244 63 94/.1)}
+.border-rose-500\/30{border-color:rgb(244 63 94/.3)}
+.border-rose-500\/20{border-color:rgb(244 63 94/.2)}
+.bg-brand-card\/50{background-color:rgba(15,20,32,.5)}
 .kp-chat-mine-rich a:hover{color:#fff;opacity:.85}
 .kp-chat-mine-rich code{background:rgba(0,0,0,.25);border-color:rgba(255,255,255,.25);color:#fff}

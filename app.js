@@ -1634,7 +1634,9 @@
         const def = KP_BADGE_DEFS[r.badge_key];
         if (!def) return '';
         const label = isEn ? def.en : def.cs;
-        return '<div class="w-9 h-9 rounded-full bg-amber-400 text-black flex items-center justify-center shrink-0" title="' + kpEscapeHtml(label) + '"><i class="fa-solid ' + def.icon + ' text-sm"></i></div>';
+        return '<div class="inline-flex items-center gap-1.5 pl-1 pr-2.5 py-1 rounded-full bg-amber-400/10 border border-amber-400/30 text-amber-300 text-[11px] font-bold">' +
+          '<span class="w-6 h-6 rounded-full bg-amber-400 text-black flex items-center justify-center shrink-0"><i class="fa-solid ' + def.icon + ' text-[10px]"></i></span>' +
+          kpEscapeHtml(label) + '</div>';
       }).join('');
     } catch (e) { el.innerHTML = ''; }
   }
