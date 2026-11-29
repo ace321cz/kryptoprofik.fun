@@ -3074,7 +3074,7 @@
       return canvas;
     }
 
-    function openModal() {
+    function openModal(prefillName) {
       const isEn = document.documentElement.lang === 'en';
       let modal = document.getElementById('certModal');
       if (modal) { modal.classList.remove('hidden'); modal.classList.add('flex'); return; }
@@ -3086,7 +3086,7 @@
         '<div class="text-5xl mb-3">\u{1F393}</div>' +
         '<h2 class="text-2xl font-black text-white mb-2">' + (isEn ? 'Congratulations, you finished the masterclass!' : 'Gratulujeme, dokončili jste masterclass!') + '</h2>' +
         '<p class="text-slate-400 text-sm mb-4">' + (isEn ? 'You went through all 31 lessons. Grab your certificate below.' : 'Prošli jste si všech 31 lekcí. Níže si můžete stáhnout certifikát.') + '</p>' +
-        '<input id="certName" type="text" placeholder="' + (isEn ? 'Your name (optional)' : 'Vaše jméno (nepovinné)') + '" class="w-full mb-4 px-4 py-2 rounded-xl bg-slate-900 border border-brand-border text-white text-sm" />' +
+        '<input id="certName" type="text" placeholder="' + (isEn ? 'Your name (optional)' : 'Vaše jméno (nepovinné)') + '" value="' + kpEscapeHtml(prefillName || '') + '" class="w-full mb-4 px-4 py-2 rounded-xl bg-slate-900 border border-brand-border text-white text-sm" />' +
         '<canvas id="certCanvas" class="w-full rounded-xl border border-brand-border mb-4"></canvas>' +
         '<div class="flex gap-2">' +
         '<button id="certDownload" type="button" class="flex-1 px-4 py-2.5 rounded-xl bg-brand-accent hover:opacity-90 text-white font-bold text-sm transition">' + (isEn ? 'Download certificate' : 'Stáhnout certifikát') + '</button>' +
@@ -3151,7 +3151,20 @@
     }
 
     if (visited.size >= ALL_MODULE_IDS.length) showTrophyBadge();
+    // Zpřístupněno globálně, ať jde certifikát otevřít i z jiné stránky
+    // (např. tlačítko na "Můj účet" u odznaku "Kurz dokončen").
+    window.kpOpenCertificateModal = openModal;
   })();
+  /* Má přihlášený/aktuální prohlížeč lokálně odemčené všechny lekce? (Po
+     kpRestoreProgress() výše to platí i na novém zařízení, jakmile doběhne
+     obnovovací reload.) Používá to tlačítko na certifikát na stránce účtu. */
+  function kpHasCompletedCourse() {
+    try {
+      const v = JSON.parse(localStorage.getItem('kp_visited_v1') || '[]');
+      const set = new Set(v);
+      return ALL_MODULE_IDS.every(function (id) { return set.has(id); });
+    } catch (e) { return false; }
+  }
 
   /* ================= Czech crypto tax calculator (estimate) ================= */
   (function taxCalculator() {
@@ -4706,6 +4719,12 @@
       accEditBtn.classList.add('hidden');
     }
     accEditBtn.addEventListener('click', showProfileEdit);
+    const certBtnEl = document.getElementById('accCertBtn');
+    if (certBtnEl) {
+      certBtnEl.addEventListener('click', function () {
+        if (window.kpOpenCertificateModal) window.kpOpenCertificateModal(currentProfile && currentProfile.username);
+      });
+    }
     accEditCancel.addEventListener('click', function () {
       // zahoď případný nevyuploadovaný náhled fotky, vrať zpět uloženou
       const fileInput = document.getElementById('accAvatarFile');
@@ -4757,6 +4776,14 @@
       profileViewSocial.innerHTML = socialChipsHtml(profile);
       loadForumActivity(profile.id, 'profileForumList', 'profileForumStats', 'profileForumTier');
       kpRenderProfileBadges(profile.id, 'profileBadgesRow', isEn);
+      const certBtn = document.getElementById('accCertBtn');
+      if (certBtn) {
+        if (typeof kpHasCompletedCourse === 'function' && kpHasCompletedCourse()) {
+          certBtn.classList.remove('hidden'); certBtn.classList.add('flex');
+        } else {
+          certBtn.classList.add('hidden'); certBtn.classList.remove('flex');
+        }
+      }
 
       refreshHeaderBadges();
     }
