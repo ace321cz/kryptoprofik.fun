@@ -1615,9 +1615,10 @@
   /* Odznaky (gamifikace) jsou jinak čistě lokální (localStorage) -- přihlášeným
      uživatelům je navíc jednosměrně zapíšeme na server (tabulka user_badges),
      ať je vidí i ostatní na veřejném profilu a ať nezmizí při smazání prohlížeče
-     nebo přechodu na jiné zařízení. Postup/série/kvízy samotné zůstávají jen
-     v prohlížeči -- synchronizují se jen samotné odemčené odznaky (jednoduché
-     milníky), ne celý průběh kurzu. */
+     nebo přechodu na jiné zařízení. Postup kurzem (navštívené lekce) se teď
+     synchronizuje stejným způsobem -- viz kpSyncProgress/kpRestoreProgress
+     o kousek níž. Série (streak) a jednotlivé kvízové odpovědi zůstávají jen
+     v prohlížeči. */
   async function kpSyncBadges(unlockedKeys) {
     try {
       const user = window.kpAuth && window.kpAuth.currentUser();
@@ -1650,6 +1651,44 @@
           kpEscapeHtml(label) + '</div>';
       }).join('');
     } catch (e) { el.innerHTML = ''; }
+  }
+  /* Postup kurzem (navštívené lekce, klíč "kp_visited_v1") byl dřív čistě
+     lokální (viz completionCertificate() níže). Teď se -- stejně jako odznaky
+     -- jednosměrně posílá na server (tabulka user_lesson_progress), ať
+     student o postup nepřijde při smazání prohlížeče nebo na jiném zařízení. */
+  async function kpSyncProgress(visitedIds) {
+    try {
+      const user = window.kpAuth && window.kpAuth.currentUser();
+      if (!user || !visitedIds || !visitedIds.length) return;
+      const existing = await kpSbSelectAuth('user_lesson_progress', 'user_id=eq.' + user.id + '&select=module_id');
+      const have = new Set(existing.map(function (r) { return r.module_id; }));
+      const missing = visitedIds.filter(function (id) { return !have.has(id); });
+      for (const id of missing) {
+        try { await kpSbInsertAuth('user_lesson_progress', { user_id: user.id, module_id: id }, true); } catch (e) {}
+      }
+    } catch (e) { /* offline/not logged in -- postup zůstane jen lokální, nevadí */ }
+  }
+  /* Při přihlášení (typicky na novém zařízení/prohlížeči) stáhne postup
+     uložený na serveru a sloučí ho do localStorage, ať se nezačíná od nuly.
+     Jednou za "session" prohlížeče (sessionStorage), a jen pokud něco opravdu
+     přibylo se stránka obnoví, ať to hned promítnou všechny widgety postupu
+     (ty čtou "kp_visited_v1" synchronně při načtení stránky). */
+  async function kpRestoreProgress() {
+    try {
+      const user = window.kpAuth && window.kpAuth.currentUser();
+      if (!user) return;
+      if (sessionStorage.getItem('kp_progress_restored_v1')) return;
+      sessionStorage.setItem('kp_progress_restored_v1', '1');
+      const rows = await kpSbSelectAuth('user_lesson_progress', 'user_id=eq.' + user.id + '&select=module_id');
+      if (!rows.length) return;
+      let local = [];
+      try { local = JSON.parse(localStorage.getItem('kp_visited_v1') || '[]'); } catch (e) {}
+      const localSet = new Set(local);
+      const added = rows.map(function (r) { return r.module_id; }).filter(function (id) { return !localSet.has(id); });
+      if (!added.length) return;
+      localStorage.setItem('kp_visited_v1', JSON.stringify(local.concat(added)));
+      location.reload();
+    } catch (e) {}
   }
   /* Uploads a File to the public "avatars" Supabase Storage bucket, under the
      logged-in user's own folder (required by the storage RLS policies), and
@@ -1953,6 +1992,7 @@
     return { signUp, signIn, signOut, authHeaders, currentUser: currentUserSync, getMyProfile, touchLastSeen, ensureFresh, consumeUrlHash };
   })();
   window.kpAuth = kpAuth;
+  kpRestoreProgress();
   kpAuth.consumeUrlHash();
   if (kpAuth.currentUser()) {
     kpAuth.touchLastSeen();
@@ -3105,7 +3145,7 @@
           const id = en.target.id;
           if (id && ALL_MODULE_IDS.indexOf(id) !== -1 && !visited.has(id)) { visited.add(id); changed = true; }
         });
-        if (changed) { setVisited(Array.from(visited)); maybeShowCertificate(); }
+        if (changed) { setVisited(Array.from(visited)); maybeShowCertificate(); kpSyncProgress(Array.from(visited)); }
       }, { rootMargin: '-10% 0px -60% 0px', threshold: 0 });
       Array.from(container.children).forEach(a => { if (a.id) obs2.observe(a); });
     }
