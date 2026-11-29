@@ -1579,9 +1579,20 @@
     return text ? JSON.parse(text) : null;
   }
   async function kpSbPatchAuth(table, query, data) {
-    const headers = await window.kpAuth.authHeaders({ 'Prefer': 'return=minimal' });
+    // Prefer: return=representation -- bez tohohle PostgREST vrátí 204 "OK"
+    // i když RLS/filtr nenajde ŽÁDNÝ řádek ke změně (0 affected rows), takže
+    // appka hlásí "uloženo", ale ve skutečnosti se nic nezapsalo. S return=
+    // representation dostaneme pole změněných řádků zpátky a můžeme ho
+    // zkontrolovat -- prázdné pole = nic se neuložilo.
+    const headers = await window.kpAuth.authHeaders({ 'Prefer': 'return=representation' });
     const res = await fetch(KP_SB_URL + '/rest/v1/' + table + '?' + query, { method: 'PATCH', headers: headers, body: JSON.stringify(data) });
-    return res.ok;
+    if (!res.ok) return false;
+    try {
+      const rows = await res.json();
+      return Array.isArray(rows) && rows.length > 0;
+    } catch (e) {
+      return false;
+    }
   }
   async function kpSbDeleteAuth(table, query) {
     const headers = await window.kpAuth.authHeaders();
@@ -1896,7 +1907,7 @@
       const user = currentUserSync();
       if (!user) return null;
       try {
-        const rows = await kpSbSelect('profiles', 'id=eq.' + user.id + '&select=id,username,bio,avatar_url,created_at,last_seen_at,is_admin');
+        const rows = await kpSbSelect('profiles', 'id=eq.' + user.id + '&select=id,username,bio,avatar_url,created_at,last_seen_at,is_admin,instagram,facebook,twitter,website');
         if (rows[0]) return rows[0];
         // Starší účet bez řádku v profiles (založený dřív, než vznikla tahle tabulka
         // -- typicky admin účet) -- necháme si ho bezpečně doplnit přes RPC, která
@@ -4805,7 +4816,8 @@
         };
         if (avatarUrl) data.avatar_url = avatarUrl;
         return kpSbPatchAuth('profiles', 'id=eq.' + user.id, data);
-      }).then(function () {
+      }).then(function (ok) {
+        if (!ok) throw new Error('no-rows-updated');
         fileInput.value = '';
         showStatus(statusBox, isEn ? 'Profile saved.' : 'Profil uložen.', true);
         // Počkej, ať uživatel tu zelenou zprávu vůbec stihne vidět -- jinak se form
