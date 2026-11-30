@@ -5409,6 +5409,37 @@
         activityBox.innerHTML = '<p class="text-xs text-slate-500 italic">' + (isEn ? 'Could not load the leaderboard.' : 'Žebříček se nepodařilo načíst.') + '</p>';
       });
     }
+
+    // ---------------- Žebříček podle dokončených lekcí (kp_progress_leaderboard RPC) ----------------
+    const progressBox = document.getElementById('membersProgressBoard');
+    const progressTitleEl = document.getElementById('membersProgressTitle');
+    if (progressTitleEl) progressTitleEl.innerHTML = '<i class="fa-solid fa-graduation-cap mr-1.5"></i>' + (isEn ? 'Leaderboard by lessons completed' : 'Žebříček podle dokončených lekcí');
+    if (progressBox) {
+      const totalLessons = (typeof ALL_MODULE_IDS !== 'undefined' && ALL_MODULE_IDS.length) || 31;
+      progressBox.innerHTML = '<p class="text-xs text-slate-500 italic">' + (isEn ? 'Loading…' : 'Načítám…') + '</p>';
+      kpRpc('kp_progress_leaderboard').then(function (rows) {
+        if (!rows || !rows.length) {
+          progressBox.innerHTML = '<p class="text-xs text-slate-500 italic">' + (isEn ? 'No lesson progress yet.' : 'Zatím nikdo nemá odkoukaný žádný postup.') + '</p>';
+          return;
+        }
+        const medal = ['🥇', '🥈', '🥉'];
+        progressBox.innerHTML = rows.map(function (p, i) {
+          const adminBadge = p.is_admin ? ' <span class="text-[9px] font-black text-amber-300 bg-amber-400/10 px-1.5 py-0.5 rounded">ADMIN</span>' : '';
+          const done = p.lessons_done >= totalLessons;
+          const label = p.lessons_done + ' / ' + totalLessons + ' ' + (isEn ? 'lessons' : 'lekcí');
+          return '<div class="flex items-center gap-3 p-3 rounded-2xl bg-brand-card border ' + (done ? 'border-amber-400/50' : (i < 3 ? 'border-amber-400/30' : 'border-brand-border')) + '">' +
+            '<span class="w-6 text-center text-sm">' + (medal[i] || ('<span class="text-xs font-mono text-slate-500">#' + (i + 1) + '</span>')) + '</span>' +
+            '<a href="ucet.html?u=' + encodeURIComponent(p.username) + '" class="flex items-center gap-3 min-w-0 flex-1 hover:opacity-80 transition">' +
+            avatarHtml(p) +
+            '<div class="min-w-0 flex-1"><div class="font-bold text-white text-sm truncate">' + kpEscapeHtml(p.username) + adminBadge + (done ? ' <i class="fa-solid fa-award text-amber-400 text-[11px]" title="' + (isEn ? 'Course complete' : 'Kurz dokončen') + '"></i>' : '') + '</div>' +
+            '<div class="text-[11px] text-slate-500">' + label + '</div></div>' +
+            '</a>' +
+            '</div>';
+        }).join('');
+      }).catch(function () {
+        progressBox.innerHTML = '<p class="text-xs text-slate-500 italic">' + (isEn ? 'Could not load the leaderboard.' : 'Žebříček se nepodařilo načíst.') + '</p>';
+      });
+    }
   })();
 
   /* ================= Fórum ================= */
