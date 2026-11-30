@@ -3166,6 +3166,66 @@
     } catch (e) { return false; }
   }
 
+  /* ================= Oblíbené lekce (hvězdička v hlavičce každé lekce) =================
+     Na rozdíl od postupu/odznaků je tohle soukromé (jen majitel to vidí) a dostupné
+     jen přihlášeným -- ukládá se rovnou na server (tabulka user_favorites), bez
+     lokální anonymní varianty, ať se předejde slučovacím konfliktům přidat/odebrat. */
+  (function favoritesWidget() {
+    const container = document.getElementById('modulesContainer');
+    if (!container) return;
+    const user = window.kpAuth && window.kpAuth.currentUser();
+    if (!user) return;
+    const isEn = document.documentElement.lang === 'en';
+    let favSet = new Set();
+
+    function starClasses(active) {
+      return 'kpFavStar ml-auto shrink-0 w-8 h-8 rounded-lg flex items-center justify-center transition ' +
+        (active ? 'text-amber-400 hover:text-amber-300' : 'text-slate-600 hover:text-amber-400');
+    }
+    function setBtnState(btn, active) {
+      btn.className = starClasses(active);
+      const icon = btn.querySelector('i');
+      if (icon) icon.className = 'fa-' + (active ? 'solid' : 'regular') + ' fa-star';
+    }
+    async function toggle(id, art, btn) {
+      const nowActive = !favSet.has(id);
+      if (nowActive) favSet.add(id); else favSet.delete(id);
+      setBtnState(btn, nowActive);
+      try {
+        if (nowActive) {
+          const h = art.querySelector('h3, h2');
+          const title = h ? h.textContent.trim() : id;
+          const page = location.pathname.split('/').pop() || 'index.html';
+          await kpSbInsertAuth('user_favorites', { user_id: user.id, module_id: id, title: title, page: page }, true);
+        } else {
+          await kpSbDeleteAuth('user_favorites', 'user_id=eq.' + user.id + '&module_id=eq.' + encodeURIComponent(id));
+        }
+      } catch (e) {
+        // offline/chyba -- vrátit vizuální stav zpátky, ať tlačítko neklame
+        if (nowActive) favSet.delete(id); else favSet.add(id);
+        setBtnState(btn, favSet.has(id));
+      }
+    }
+    function render() {
+      ALL_MODULE_IDS.forEach(function (id) {
+        const art = document.getElementById(id);
+        if (!art) return;
+        const header = art.querySelector('header');
+        if (!header || header.querySelector('.kpFavStar')) return;
+        const active = favSet.has(id);
+        header.insertAdjacentHTML('beforeend',
+          '<button type="button" class="' + starClasses(active) + '" title="' + (isEn ? 'Save to favorites' : 'Uložit do oblíbených') + '">' +
+          '<i class="fa-' + (active ? 'solid' : 'regular') + ' fa-star"></i></button>');
+        const btn = header.querySelector('.kpFavStar');
+        btn.addEventListener('click', function () { toggle(id, art, btn); });
+      });
+    }
+    kpSbSelectAuth('user_favorites', 'user_id=eq.' + user.id + '&select=module_id').then(function (rows) {
+      favSet = new Set(rows.map(function (r) { return r.module_id; }));
+      render();
+    }).catch(function () { render(); });
+  })();
+
   /* ================= Czech crypto tax calculator (estimate) ================= */
   (function taxCalculator() {
     const buy = document.getElementById('taxBuy');
@@ -4783,6 +4843,25 @@
         } else {
           certBtn.classList.add('hidden'); certBtn.classList.remove('flex');
         }
+      }
+      const favTitleEl = document.getElementById('profileFavoritesTitle');
+      if (favTitleEl) favTitleEl.innerHTML = '<i class="fa-solid fa-star mr-1.5 text-amber-400"></i>' + (isEn ? 'Favorite lessons' : 'Oblíbené lekce');
+      const favListEl = document.getElementById('profileFavoritesList');
+      if (favListEl) {
+        favListEl.innerHTML = '<p class="text-xs text-slate-500 italic">' + (isEn ? 'Loading…' : 'Načítám…') + '</p>';
+        kpSbSelectAuth('user_favorites', 'user_id=eq.' + user.id + '&select=module_id,title,page,created_at&order=created_at.desc').then(function (rows) {
+          if (!rows.length) {
+            favListEl.innerHTML = '<p class="text-xs text-slate-500 italic">' + (isEn ? 'No favorite lessons yet -- tap the star next to a lesson to save it here.' : 'Zatím žádné oblíbené lekce -- klikněte na hvězdičku u lekce, ať se objeví tady.') + '</p>';
+            return;
+          }
+          favListEl.innerHTML = rows.map(function (r) {
+            const page = r.page || 'index.html';
+            return '<a href="' + kpEscapeHtml(page) + '#' + kpEscapeHtml(r.module_id) + '" class="flex items-center gap-2 px-3 py-2 rounded-xl bg-slate-900/60 hover:bg-slate-900 border border-brand-border text-sm text-slate-200 hover:text-white transition">' +
+              '<i class="fa-solid fa-star text-amber-400 text-xs shrink-0"></i><span class="truncate">' + kpEscapeHtml(r.title || r.module_id) + '</span></a>';
+          }).join('');
+        }).catch(function () {
+          favListEl.innerHTML = '<p class="text-xs text-slate-500 italic">' + (isEn ? 'Could not load favorites.' : 'Oblíbené se nepodařilo načíst.') + '</p>';
+        });
       }
 
       refreshHeaderBadges();
