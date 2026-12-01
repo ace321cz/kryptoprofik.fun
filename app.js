@@ -2967,7 +2967,28 @@
     if (!banner) return;
     let saved = null;
     try { saved = JSON.parse(localStorage.getItem(KEY) || 'null'); } catch (e) {}
-    if (!saved || !saved.id) return;
+    if (!saved || !saved.id) {
+      // Nové/jiné zařízení bez lokální historie čtení (kp_last_seen) -- zkusit
+      // nabídnout další nedokončenou lekci podle postupu, co se mezitím mohl
+      // obnovit z databáze (viz kpRestoreProgress výš -- synchronizuje postup
+      // napříč zařízeními).
+      let visited = [];
+      try { visited = JSON.parse(localStorage.getItem('kp_visited_v1') || '[]'); } catch (e) {}
+      if (!visited.length) return;
+      const visitedSet = new Set(visited);
+      const nextId = ALL_MODULE_IDS.find(function (id) { return !visitedSet.has(id); });
+      if (!nextId) return; // kurz už je celý hotový
+      const nextEntry = SITE_INDEX.find(x => x.id === nextId);
+      if (!nextEntry) return;
+      const isEnN = document.documentElement.lang === 'en';
+      const labelN = isEnN ? 'Continue with:' : 'Pokračujte lekcí:';
+      banner.innerHTML = '<a href="' + nextEntry.page + '.html#' + nextId + '" class="flex items-center gap-3 px-5 py-4 rounded-2xl bg-brand-card border border-brand-accent/40 hover:border-brand-accent transition group">' +
+        '<i class="fa-solid fa-arrow-rotate-right text-brand-accent shrink-0"></i>' +
+        '<span class="text-sm text-slate-300 min-w-0"><b class="text-white">' + labelN + '</b> ' + (isEnN ? nextEntry.en : nextEntry.cs) + '</span>' +
+        '<i class="fa-solid fa-arrow-right ml-auto text-slate-500 group-hover:text-brand-accent transition shrink-0"></i></a>';
+      banner.classList.remove('hidden');
+      return;
+    }
     const entry = SITE_INDEX.find(x => x.id === saved.id);
     const targetPage = entry ? entry.page : saved.page;
     if (!targetPage) return;
@@ -2979,6 +3000,109 @@
       '<span class="text-sm text-slate-300 min-w-0"><b class="text-white">' + label + '</b> ' + title + '</span>' +
       '<i class="fa-solid fa-arrow-right ml-auto text-slate-500 group-hover:text-brand-accent transition shrink-0"></i></a>';
     banner.classList.remove('hidden');
+  })();
+
+  /* ================= Otázka dne (jen na úvodní stránce) =================
+     Stejná otázka pro všechny, co den to den (den podle UTC, čistě lokální
+     -- žádný server, stejný vzor jako ostatní kvízy na webu). Kolo se
+     opakuje po projetí celého seznamu. */
+  (function dailyTip() {
+    const wrap = document.getElementById('dailyTipWrap');
+    const body = document.getElementById('dailyTipBody');
+    const titleEl = document.getElementById('dailyTipTitle');
+    if (!wrap || !body) return;
+    const isEn = document.documentElement.lang === 'en';
+    if (titleEl) titleEl.textContent = isEn ? 'Question of the day' : 'Otázka dne';
+
+    const Q = [
+      { q: ['Co se s bitcoinem děje zhruba každé 4 roky?', 'What happens to Bitcoin roughly every 4 years?'],
+        o: [['Halving -- odměna za těžbu se sníží o polovinu', 'Halving -- the mining reward is cut in half'], ['Cena se automaticky zdvojnásobí', 'The price automatically doubles'], ['Vznikne úplně nová mince', 'A brand new coin is created'], ['Změní se celkový maximální počet mincí', 'The total coin supply cap changes']], c: 0,
+        e: ['Halving snižuje odměnu těžařům, což historicky ovlivňovalo nabídku a dlouhodobě i cenu.', 'Halving cuts the reward paid to miners, which has historically affected supply and, over time, price.'] },
+      { q: ['Co je to "seed phrase"?', 'What is a "seed phrase"?'],
+        o: [['Heslo k vašemu e-mailu', 'Your email password'], ['Sada 12-24 slov, ze kterých jde obnovit celou peněženku', 'A set of 12-24 words that can restore your whole wallet'], ['Název krypto burzy', 'The name of a crypto exchange'], ['Typ kryptoměny', 'A type of cryptocurrency']], c: 1,
+        e: ['Kdokoliv tuhle frázi zná, má plný přístup k penězům -- nikdy ji nikam nezadávejte ani nikomu nesdílejte.', 'Anyone who knows this phrase has full access to your funds -- never type it anywhere or share it with anyone.'] },
+      { q: ['Co znamená zkratka "DYOR"?', 'What does "DYOR" mean?'],
+        o: [['Do Your Own Research -- udělej si vlastní průzkum', 'Do Your Own Research'], ['Typ hardwarové peněženky', 'A type of hardware wallet'], ['Burzovní příkaz k prodeji', 'A sell-order type on an exchange'], ['Krypto daňové přiznání', 'A crypto tax form']], c: 0,
+        e: ['Nikdy nekupujte projekt jen podle doporučení -- ověřte si fakta sami.', 'Never buy into a project on a recommendation alone -- verify the facts yourself.'] },
+      { q: ['Jaký je rozdíl mezi CEX a DEX?', "What's the difference between a CEX and a DEX?"],
+        o: [['CEX = centralizovaná burza, DEX = decentralizovaná směnárna', 'CEX = centralized exchange, DEX = decentralized exchange'], ['Je to jen jiný název pro totéž', "They're just two names for the same thing"], ['CEX je kryptoměna, DEX je token', 'CEX is a coin, DEX is a token'], ['DEX vyžaduje bankovní účet', 'A DEX requires a bank account']], c: 0,
+        e: ['Na CEX obchodujete přes firmu (např. Binance), na DEX přímo peněženku-k-peněžence přes chytré kontrakty.', 'On a CEX you trade through a company (e.g. Binance); on a DEX you trade wallet-to-wallet via smart contracts.'] },
+      { q: ['Co je "cold wallet" (hardwarová peněženka)?', 'What is a "cold wallet" (hardware wallet)?'],
+        o: [['Peněženka bez připojení k internetu -- klíče jen offline', 'A wallet with no internet connection -- keys stay offline'], ['Peněženka jen pro stablecoiny', 'A wallet only for stablecoins'], ['Běžný účet na burze', 'A regular exchange account'], ['Mobilní aplikace jako každá jiná', 'A mobile app like any other']], c: 0,
+        e: ['Protože klíče nikdy neopustí zařízení, je odolná i vůči malwaru v počítači.', "Because the keys never leave the device, it's resistant even to malware on your computer."] },
+      { q: ['V ČR: po jak dlouhé době držení je prodej kryptoměny (mimo podnikání) osvobozen od daně díky časovému testu?', 'In Czechia: after how long does holding crypto (outside business use) exempt a sale from income tax, via the "time test"?'],
+        o: [['Déle než 3 roky', 'More than 3 years'], ['Po 24 hodinách', 'After 24 hours'], ['Nikdy není osvobozen', "It's never exempt"], ['Jen u bitcoinu', 'Only for Bitcoin']], c: 0,
+        e: ['Časový test (3 roky držení) je jedna z cest, jak se v ČR vyhnout dani z příjmu z prodeje krypta -- viz modul Daně.', 'The "time test" (3 years of holding) is one way to be exempt from income tax on a crypto sale in Czechia -- see the Tax module.'] },
+      { q: ['Co je to "rug pull"?', 'What is a "rug pull"?'],
+        o: [['Podvod, kdy tvůrci projektu náhle vezmou peníze investorů a zmizí', 'A scam where the project creators suddenly take investors’ money and vanish'], ['Typ staking odměny', 'A type of staking reward'], ['Bezpečnostní audit kódu', 'A code security audit'], ['Poplatek za převod mezi burzami', 'A fee for transferring between exchanges']], c: 0,
+        e: ['Typické u nových anonymních tokenů bez auditu -- velká opatrnost je na místě.', 'Typical of new, anonymous, unaudited tokens -- extra caution is warranted.'] },
+      { q: ['Co je principem "stakingu"?', 'What is the basic idea behind "staking"?'],
+        o: [['Uzamčení mincí na podporu sítě výměnou za odměny', 'Locking up coins to help secure the network, in exchange for rewards'], ['Těžba bitcoinu grafickou kartou', 'Mining Bitcoin with a graphics card'], ['Prodej kryptoměny se ztrátou', 'Selling crypto at a loss'], ['Převod peněz mezi dvěma peněženkami', 'Transferring money between two wallets']], c: 0,
+        e: ['Staking je typický pro sítě na principu Proof of Stake, např. Ethereum po "The Merge".', 'Staking is typical of Proof-of-Stake networks, e.g. Ethereum since "The Merge".'] },
+      { q: ['Co znamená zkratka NFT?', 'What does NFT stand for?'],
+        o: [['Non-Fungible Token -- nezaměnitelný token', 'Non-Fungible Token'], ['New Finance Technology', 'New Finance Technology'], ['Network File Transfer', 'Network File Transfer'], ['National Fund Trading', 'National Fund Trading']], c: 0,
+        e: ['"Nezaměnitelný" znamená, že na rozdíl od bitcoinu není jeden kus zaměnitelný za jiný -- každý je unikátní.', '"Non-fungible" means unlike Bitcoin, one unit can’t be swapped for another -- each one is unique.'] },
+      { q: ['Proč jsou stablecoiny (např. USDT, USDC) užitečné?', 'Why are stablecoins (e.g. USDT, USDC) useful?'],
+        o: [['Snaží se udržet stabilní hodnotu, typicky navázanou na dolar', 'They aim to hold a stable value, typically pegged to the dollar'], ['Mají ze všech krypto nejvyšší volatilitu', 'They have the highest volatility of all crypto'], ['Jsou to vlastně NFT kolekce', 'They are actually NFT collections'], ['Fungují jen bez připojení k internetu', 'They only work without an internet connection']], c: 0,
+        e: ['Díky stabilní hodnotě se používají jako "bezpečný přístav" mezi obchody, aniž byste museli vybírat do fiatu.', 'Thanks to their stable value, they act as a "safe harbor" between trades without cashing out to fiat.'] },
+      { q: ['Co byste NIKDY neměli nikomu sdílet?', 'What should you NEVER share with anyone?'],
+        o: [['Svou seed phrase / privátní klíč', 'Your seed phrase / private key'], ['Veřejnou adresu své peněženky', 'Your public wallet address'], ['Jakou burzu používáte', 'Which exchange you use'], ['Kolik modulů kurzu máte hotovo', 'How many course modules you’ve finished']], c: 0,
+        e: ['Veřejná adresa je v pořádku sdílet (slouží k přijímání plateb) -- seed phrase a privátní klíč nikdy.', "Your public address is fine to share (that's how you receive payments) -- your seed phrase and private key never."] },
+      { q: ['Co je FOMO v kontextu investování?', 'What is FOMO in an investing context?'],
+        o: [['Strach z toho, že něco zmeškáte -- často vede ke špatným impulzivním nákupům', 'Fear of missing out -- often leads to bad, impulsive buys'], ['Typ krypto peněženky', 'A type of crypto wallet'], ['Daňový formulář', 'A tax form'], ['Rozhraní pro napojení na burzu (API)', 'An exchange API interface']], c: 0,
+        e: ['Rozpoznání FOMO je první krok, jak se mu při investování vyhnout -- viz modul o psychologických pastech.', 'Recognizing FOMO is the first step to avoiding it when investing -- see the module on psychological traps.'] },
+      { q: ['Co znamená "self-custody"?', 'What does "self-custody" mean?'],
+        o: [['Mít plnou kontrolu nad svými privátními klíči, bez spoléhání na třetí stranu', 'Having full control of your own private keys, without relying on a third party'], ['Nechat si krypto na burze', 'Leaving your crypto on an exchange'], ['Sdílet účet s rodinou', 'Sharing an account with family'], ['Speciální typ NFT', 'A special type of NFT']], c: 0,
+        e: ['"Not your keys, not your coins" -- bez self-custody závisíte na tom, že burza nezkrachuje ani vás nezablokuje.', '"Not your keys, not your coins" -- without self-custody you depend on the exchange not failing or locking you out.'] },
+      { q: ['Proč je dobré používat hardwarovou peněženku pro větší částky?', 'Why is a hardware wallet a good idea for larger amounts?'],
+        o: [['Privátní klíče nikdy neopustí zařízení, i kdyby byl počítač napadený malwarem', 'Private keys never leave the device, even if your computer is infected with malware'], ['Je to jediný způsob, jak vůbec koupit krypto', "It's the only way to buy crypto at all"], ['Automaticky vydělává úrok navíc', 'It automatically earns extra interest'], ['Dostanete ji zdarma od každé burzy', "It's free with every exchange"]], c: 0,
+        e: ['I kdyby byl váš počítač plný virů, podpis transakce proběhne izolovaně na samotném zařízení.', 'Even if your computer is riddled with viruses, the transaction is signed in isolation on the device itself.'] },
+      { q: ['Napíše vám cizí profil: "Pošlete nám 0,1 BTC a vrátíme vám 0,2 BTC zpět." Co to je?', 'A stranger messages you: "Send us 0.1 BTC and we’ll send back 0.2 BTC." What is this?'],
+        o: [['Klasický podvod -- ignorovat a nahlásit', 'A classic scam -- ignore and report it'], ['Legitimní marketingová akce', 'A legitimate marketing promotion'], ['Dobrý způsob, jak rychle zdvojnásobit peníze', 'A good way to quickly double your money'], ['Je potřeba se nejdřív zeptat v komentářích, jestli to funguje', 'You should ask in the comments first whether it works'] ], c: 0,
+        e: ['Žádný legitimní projekt nenabízí "pošlete a dostanete víc zpět" -- je to vždy podvod.', 'No legitimate project offers "send money, get more back" -- it is always a scam.'] },
+      { q: ['Co je "whitepaper" projektu?', "What is a project's \"whitepaper\"?"],
+        o: [['Dokument popisující technologii, cíle a tokenomiku projektu', "A document describing the project's technology, goals and tokenomics"], ['Právní smlouva s burzou', 'A legal contract with an exchange'], ['Daňové potvrzení o prodeji', 'A tax receipt for a sale'], ['Reklamní video k projektu', 'A promotional video for the project']], c: 0,
+        e: ['Před investicí do nového projektu stojí za to whitepaper aspoň zběžně pročíst.', "Before investing in a new project, it's worth at least skimming its whitepaper."] },
+    ];
+
+    const dayNum = Math.floor(Date.now() / 86400000);
+    const today = new Date().toISOString().slice(0, 10);
+    const item = Q[dayNum % Q.length];
+    const KEY = 'kp_daily_tip_v1';
+    let state = null;
+    try { state = JSON.parse(localStorage.getItem(KEY) || 'null'); } catch (e) {}
+
+    function renderAnswered(pickedIdx) {
+      body.innerHTML =
+        '<p class="text-sm text-slate-200 font-bold mb-3">' + kpEscapeHtml(isEn ? item.q[1] : item.q[0]) + '</p>' +
+        '<div class="space-y-2 mb-3">' + item.o.map(function (opt, i) {
+          let cls = 'bg-slate-800 text-slate-300';
+          if (i === item.c) cls = 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/40';
+          else if (i === pickedIdx) cls = 'bg-rose-500/20 text-rose-400 border border-rose-500/40';
+          return '<div class="px-3 py-2 rounded-xl text-xs font-bold ' + cls + '">' + kpEscapeHtml(isEn ? opt[1] : opt[0]) + (i === item.c ? ' <i class="fa-solid fa-check ml-1"></i>' : '') + '</div>';
+        }).join('') + '</div>' +
+        '<p class="text-xs text-slate-400">' + kpEscapeHtml(isEn ? item.e[1] : item.e[0]) + '</p>' +
+        '<p class="text-[11px] text-slate-500 mt-3">' + (isEn ? 'Come back tomorrow for a new question.' : 'Zítra se vrať na další otázku.') + '</p>';
+    }
+
+    if (state && state.date === today && Number.isInteger(state.picked)) {
+      renderAnswered(state.picked);
+      return;
+    }
+
+    body.innerHTML =
+      '<p class="text-sm text-slate-200 font-bold mb-3">' + kpEscapeHtml(isEn ? item.q[1] : item.q[0]) + '</p>' +
+      '<div class="space-y-2">' + item.o.map(function (opt, i) {
+        return '<button type="button" class="dailyTipOpt w-full text-left px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-bold transition" data-idx="' + i + '">' + kpEscapeHtml(isEn ? opt[1] : opt[0]) + '</button>';
+      }).join('') + '</div>';
+
+    body.querySelectorAll('.dailyTipOpt').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        const idx = parseInt(btn.getAttribute('data-idx'), 10);
+        try { localStorage.setItem(KEY, JSON.stringify({ date: today, picked: idx })); } catch (e) {}
+        renderAnswered(idx);
+      });
+    });
   })();
 
   /* ================= Module feedback (thumbs up/down) ================= */
@@ -7401,6 +7525,10 @@
         // ať je vidí i na veřejném profilu -- viz kpSyncBadges výše.
         kpSyncBadges(BADGES.filter(function (b) { return b.unlocked; }).map(function (b) { return b.key; }));
       }
+      // Stejně tak dotáhneme na server kompletní lokální postup (ne jen to, co
+      // přibylo nově -- viz completionCertificate() -- ale celý seznam), ať se
+      // jednorázově doplní i postup z doby předtím, než server-sync vznikl.
+      kpSyncProgress(Array.from(visited));
 
       const riskWrap = document.getElementById('mpRiskWrap'), riskEmpty = document.getElementById('mpRiskEmpty');
       if (risk && RISK_PROFILES[risk.key]) {
