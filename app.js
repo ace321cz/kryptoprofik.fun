@@ -1594,6 +1594,15 @@
       return false;
     }
   }
+  /* Upsert -- vloží řádek, a pokud už (podle primárního klíče / on_conflict)
+     existuje, přepíše ho. Používá se pro "jedno číslo na uživatele", které se
+     opakovaně přepisuje (např. poslední hodnota virtuálního portfolia pro
+     žebříček) -- na rozdíl od kpSbInsertAuth, který na duplicitu spadne. */
+  async function kpSbUpsertAuth(table, row) {
+    const headers = await window.kpAuth.authHeaders({ 'Prefer': 'resolution=merge-duplicates,return=minimal' });
+    const res = await fetch(KP_SB_URL + '/rest/v1/' + table, { method: 'POST', headers: headers, body: JSON.stringify(row) });
+    return res.ok;
+  }
   async function kpSbDeleteAuth(table, query) {
     const headers = await window.kpAuth.authHeaders();
     const res = await fetch(KP_SB_URL + '/rest/v1/' + table + '?' + query, { method: 'DELETE', headers: headers });
@@ -2744,6 +2753,219 @@
       });
     });
     load();
+  })();
+
+  /* ================= Virtuální krypto portfolio (portfolio.html) =================
+     Papírové obchodování -- fiktivní hotovost (START_CASH), nákup/prodej podle
+     živých cen z CoinGecko. Log obchodů je append-only v tabulce
+     user_portfolio_trades (RLS: jen vlastní řádky), aktuální držba a zůstatek
+     se vždy dopočítají na klientovi z celé historie obchodů -- žádný stav na
+     serveru kromě logu a jednoho čísla pro žebříček (viz kpSbUpsertAuth a
+     user_portfolio_snapshot). */
+  (function portfolioPage() {
+    const root = document.querySelector('[data-portfolio-page]');
+    if (!root) return;
+    const isEn = function () { return document.documentElement.lang === 'en'; };
+    const user = window.kpAuth && window.kpAuth.currentUser();
+    const loginWall = document.getElementById('portfolioLoginWall');
+    const appWrap = document.getElementById('portfolioApp');
+    if (!user) { if (loginWall) loginWall.classList.remove('hidden'); return; }
+    if (appWrap) appWrap.classList.remove('hidden');
+
+    const START_CASH = 100000;
+    const COINS = [
+      { id: 'bitcoin', sym: 'BTC', name: 'Bitcoin' },
+      { id: 'ethereum', sym: 'ETH', name: 'Ethereum' },
+      { id: 'binancecoin', sym: 'BNB', name: 'BNB' },
+      { id: 'solana', sym: 'SOL', name: 'Solana' },
+      { id: 'ripple', sym: 'XRP', name: 'XRP' },
+      { id: 'cardano', sym: 'ADA', name: 'Cardano' },
+      { id: 'dogecoin', sym: 'DOGE', name: 'Dogecoin' },
+      { id: 'polkadot', sym: 'DOT', name: 'Polkadot' },
+      { id: 'matic-network', sym: 'MATIC', name: 'Polygon' },
+      { id: 'litecoin', sym: 'LTC', name: 'Litecoin' },
+      { id: 'chainlink', sym: 'LINK', name: 'Chainlink' },
+      { id: 'tron', sym: 'TRX', name: 'TRON' }
+    ];
+
+    const symbolSel = document.getElementById('portfolioSymbol');
+    const qtyInput = document.getElementById('portfolioQty');
+    const curPriceEl = document.getElementById('portfolioCurPrice');
+    const buyBtn = document.getElementById('portfolioBuyBtn');
+    const sellBtn = document.getElementById('portfolioSellBtn');
+    const msgEl = document.getElementById('portfolioMsg');
+    const cashEl = document.getElementById('portfolioCash');
+    const holdingsValEl = document.getElementById('portfolioHoldingsValue');
+    const totalValEl = document.getElementById('portfolioTotalValue');
+    const pnlEl = document.getElementById('portfolioPnl');
+    const holdingsBody = document.getElementById('portfolioHoldingsBody');
+    const holdingsEmpty = document.getElementById('portfolioHoldingsEmpty');
+    const historyBody = document.getElementById('portfolioHistoryBody');
+    const historyEmpty = document.getElementById('portfolioHistoryEmpty');
+    if (!symbolSel || !buyBtn || !sellBtn) return;
+
+    symbolSel.innerHTML = COINS.map(function (c) { return '<option value="' + c.id + '">' + c.sym + ' -- ' + c.name + '</option>'; }).join('');
+
+    let prices = {};
+    let trades = [];
+
+    async function fetchJsonLocal(url) {
+      const ctrl = new AbortController(); const t = setTimeout(function () { ctrl.abort(); }, 8000);
+      try { const r = await fetch(url, { signal: ctrl.signal }); if (!r.ok) throw new Error(r.status); return await r.json(); }
+      finally { clearTimeout(t); }
+    }
+
+    function fmtUsd(n) {
+      return '$' + (Number(n) || 0).toLocaleString(isEn() ? 'en-US' : 'cs-CZ', { maximumFractionDigits: 2, minimumFractionDigits: 2 });
+    }
+
+    function computeHoldings() {
+      const h = {};
+      trades.forEach(function (t) {
+        if (!h[t.symbol]) h[t.symbol] = { qty: 0, cost: 0 };
+        if (t.side === 'buy') {
+          h[t.symbol].qty += t.quantity;
+          h[t.symbol].cost += t.quantity * t.price_usd;
+        } else {
+          const avgBefore = h[t.symbol].qty > 1e-12 ? h[t.symbol].cost / h[t.symbol].qty : 0;
+          h[t.symbol].qty -= t.quantity;
+          h[t.symbol].cost -= t.quantity * avgBefore;
+        }
+      });
+      return h;
+    }
+
+    function cashBalance() {
+      let cash = START_CASH;
+      trades.forEach(function (t) {
+        if (t.side === 'buy') cash -= t.quantity * t.price_usd;
+        else cash += t.quantity * t.price_usd;
+      });
+      return cash;
+    }
+
+    function render() {
+      const holdings = computeHoldings();
+      const cash = cashBalance();
+      let holdingsValue = 0;
+      const rows = [];
+      Object.keys(holdings).forEach(function (sym) {
+        const h = holdings[sym];
+        if (h.qty <= 1e-9) return;
+        const coin = COINS.find(function (c) { return c.id === sym; });
+        const price = prices[sym] || 0;
+        const value = h.qty * price;
+        holdingsValue += value;
+        const avg = h.qty > 1e-12 ? h.cost / h.qty : 0;
+        const pnl = value - h.cost;
+        const pnlPct = h.cost > 0 ? (pnl / h.cost) * 100 : 0;
+        rows.push({ sym: sym, label: coin ? coin.sym : sym, qty: h.qty, avg: avg, price: price, value: value, pnl: pnl, pnlPct: pnlPct });
+      });
+
+      if (holdingsEmpty) holdingsEmpty.classList.toggle('hidden', rows.length > 0);
+      if (holdingsBody) {
+        holdingsBody.innerHTML = rows.map(function (r) {
+          const pnlCls = r.pnl >= 0 ? 'text-emerald-400' : 'text-rose-400';
+          return '<tr class="border-t border-brand-border"><td class="py-2 font-bold text-white">' + kpEscapeHtml(r.label) + '</td>' +
+            '<td class="py-2 text-right">' + r.qty.toLocaleString(undefined, { maximumFractionDigits: 6 }) + '</td>' +
+            '<td class="py-2 text-right">' + fmtUsd(r.avg) + '</td>' +
+            '<td class="py-2 text-right">' + fmtUsd(r.price) + '</td>' +
+            '<td class="py-2 text-right">' + fmtUsd(r.value) + '</td>' +
+            '<td class="py-2 text-right font-bold ' + pnlCls + '">' + (r.pnl >= 0 ? '+' : '') + fmtUsd(r.pnl) + ' (' + r.pnlPct.toFixed(1) + '%)</td></tr>';
+        }).join('');
+      }
+
+      const total = cash + holdingsValue;
+      const overallPnl = total - START_CASH;
+      const overallPct = (overallPnl / START_CASH) * 100;
+      if (cashEl) cashEl.textContent = fmtUsd(cash);
+      if (holdingsValEl) holdingsValEl.textContent = fmtUsd(holdingsValue);
+      if (totalValEl) totalValEl.textContent = fmtUsd(total);
+      if (pnlEl) {
+        pnlEl.textContent = (overallPnl >= 0 ? '+' : '') + fmtUsd(overallPnl) + ' (' + overallPct.toFixed(1) + '%)';
+        pnlEl.className = 'text-lg font-black ' + (overallPnl >= 0 ? 'text-emerald-400' : 'text-rose-400');
+      }
+
+      if (historyEmpty) historyEmpty.classList.toggle('hidden', trades.length > 0);
+      if (historyBody) {
+        const sorted = trades.slice().sort(function (a, b) { return new Date(b.created_at) - new Date(a.created_at); });
+        historyBody.innerHTML = sorted.map(function (t) {
+          const coin = COINS.find(function (c) { return c.id === t.symbol; });
+          const sideCls = t.side === 'buy' ? 'text-emerald-400' : 'text-rose-400';
+          const sideLabel = t.side === 'buy' ? (isEn() ? 'Buy' : 'Nákup') : (isEn() ? 'Sell' : 'Prodej');
+          const d = new Date(t.created_at);
+          return '<div class="flex flex-wrap items-center justify-between gap-2 text-xs py-1.5 border-b border-brand-border last:border-0">' +
+            '<span class="font-bold ' + sideCls + '">' + sideLabel + '</span>' +
+            '<span class="text-slate-300">' + t.quantity.toLocaleString(undefined, { maximumFractionDigits: 6 }) + ' ' + kpEscapeHtml((coin || {}).sym || t.symbol) + '</span>' +
+            '<span class="text-slate-500">@ ' + fmtUsd(t.price_usd) + '</span>' +
+            '<span class="text-slate-600">' + d.toLocaleDateString(isEn() ? 'en-US' : 'cs-CZ') + '</span></div>';
+        }).join('');
+      }
+
+      // Jednosměrně "nahlásíme" aktuální celkovou hodnotu portfolia na server
+      // (upsert) -- jen pro žebříček investorů na Členové, žádný dopad na UI.
+      kpSbUpsertAuth('user_portfolio_snapshot', { user_id: user.id, total_value_usd: total, updated_at: new Date().toISOString() }).catch(function () {});
+    }
+
+    function updatePriceDisplay() {
+      const p = prices[symbolSel.value];
+      if (curPriceEl) curPriceEl.textContent = p ? fmtUsd(p) : '--';
+    }
+
+    function showMsg(text, ok) {
+      if (!msgEl) return;
+      msgEl.textContent = text;
+      msgEl.className = (ok ? 'text-emerald-400' : 'text-rose-400') + ' text-xs font-semibold mt-3';
+      msgEl.classList.remove('hidden');
+    }
+
+    async function loadPrices() {
+      try {
+        const ids = COINS.map(function (c) { return c.id; }).join(',');
+        const data = await fetchJsonLocal('https://api.coingecko.com/api/v3/simple/price?ids=' + ids + '&vs_currencies=usd');
+        prices = {};
+        COINS.forEach(function (c) { if (data[c.id]) prices[c.id] = data[c.id].usd; });
+        updatePriceDisplay();
+        render();
+      } catch (e) {
+        showMsg(isEn() ? "Couldn't load live prices, please try again in a moment." : 'Živé ceny se nepodařilo načíst, zkus to prosím za chvíli znovu.', false);
+      }
+    }
+
+    async function loadTrades() {
+      try {
+        trades = await kpSbSelectAuth('user_portfolio_trades', 'user_id=eq.' + user.id + '&select=symbol,side,quantity,price_usd,created_at&order=created_at.asc');
+      } catch (e) { trades = []; }
+    }
+
+    symbolSel.addEventListener('change', updatePriceDisplay);
+
+    function doTrade(side) {
+      const sym = symbolSel.value;
+      const qty = parseFloat(qtyInput.value);
+      const price = prices[sym];
+      if (!price || !qty || qty <= 0) return;
+      if (side === 'buy') {
+        if (qty * price > cashBalance() + 1e-6) { showMsg(isEn() ? "You don't have enough virtual cash." : 'Nemáš dostatek virtuální hotovosti.', false); return; }
+      } else {
+        const holdings = computeHoldings();
+        const have = (holdings[sym] && holdings[sym].qty) || 0;
+        if (qty > have + 1e-9) { showMsg(isEn() ? "You don't own that much of this asset." : 'Nemáš tolik této kryptoměny.', false); return; }
+      }
+      buyBtn.disabled = true; sellBtn.disabled = true;
+      kpSbInsertAuth('user_portfolio_trades', { user_id: user.id, symbol: sym, side: side, quantity: qty, price_usd: price }, true).then(function () {
+        trades.push({ symbol: sym, side: side, quantity: qty, price_usd: price, created_at: new Date().toISOString() });
+        showMsg(isEn() ? 'Trade executed.' : 'Obchod proveden.', true);
+        render();
+      }).catch(function () {
+        showMsg(isEn() ? "Couldn't load live prices, please try again in a moment." : 'Obchod se nepodařilo provést, zkus to prosím znovu.', false);
+      }).finally(function () { buyBtn.disabled = false; sellBtn.disabled = false; });
+    }
+
+    buyBtn.addEventListener('click', function () { doTrade('buy'); });
+    sellBtn.addEventListener('click', function () { doTrade('sell'); });
+
+    loadTrades().then(function () { return loadPrices(); });
   })();
 
   /* ================= Shared: draw a QR code onto any 2D canvas context ================= */
@@ -5641,6 +5863,35 @@
         }).join('');
       }).catch(function () {
         progressBox.innerHTML = '<p class="text-xs text-slate-500 italic">' + (isEn ? 'Could not load the leaderboard.' : 'Žebříček se nepodařilo načíst.') + '</p>';
+      });
+    }
+
+    // ---------------- Žebříček investorů (kp_portfolio_leaderboard RPC) ----------------
+    const portfolioBox = document.getElementById('membersPortfolioBoard');
+    const portfolioTitleEl = document.getElementById('membersPortfolioTitle');
+    if (portfolioTitleEl) portfolioTitleEl.innerHTML = '<i class="fa-solid fa-wallet mr-1.5"></i>' + (isEn ? 'Investor leaderboard' : 'Žebříček investorů');
+    if (portfolioBox) {
+      portfolioBox.innerHTML = '<p class="text-xs text-slate-500 italic">' + (isEn ? 'Loading…' : 'Načítám…') + '</p>';
+      kpRpc('kp_portfolio_leaderboard').then(function (rows) {
+        if (!rows || !rows.length) {
+          portfolioBox.innerHTML = '<p class="text-xs text-slate-500 italic">' + (isEn ? 'Nobody has traded in the virtual portfolio yet.' : 'Zatím nikdo neobchodoval ve virtuálním portfoliu.') + '</p>';
+          return;
+        }
+        const medal = ['🥇', '🥈', '🥉'];
+        portfolioBox.innerHTML = rows.map(function (p, i) {
+          const adminBadge = p.is_admin ? ' <span class="text-[9px] font-black text-amber-300 bg-amber-400/10 px-1.5 py-0.5 rounded">ADMIN</span>' : '';
+          const value = '$' + (Number(p.total_value_usd) || 0).toLocaleString(isEn ? 'en-US' : 'cs-CZ', { maximumFractionDigits: 0 });
+          return '<div class="flex items-center gap-3 p-3 rounded-2xl bg-brand-card border ' + (i < 3 ? 'border-emerald-400/50' : 'border-brand-border') + '">' +
+            '<span class="w-6 text-center text-sm">' + (medal[i] || ('<span class="text-xs font-mono text-slate-500">#' + (i + 1) + '</span>')) + '</span>' +
+            '<a href="ucet.html?u=' + encodeURIComponent(p.username) + '" class="flex items-center gap-3 min-w-0 flex-1 hover:opacity-80 transition">' +
+            avatarHtml(p) +
+            '<div class="min-w-0 flex-1"><div class="font-bold text-white text-sm truncate">' + kpEscapeHtml(p.username) + adminBadge + '</div></div>' +
+            '</a>' +
+            '<span class="text-xs font-black text-emerald-400 shrink-0">' + value + '</span>' +
+            '</div>';
+        }).join('');
+      }).catch(function () {
+        portfolioBox.innerHTML = '<p class="text-xs text-slate-500 italic">' + (isEn ? 'Could not load the leaderboard.' : 'Žebříček se nepodařilo načíst.') + '</p>';
       });
     }
   })();
