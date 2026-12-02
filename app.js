@@ -2409,6 +2409,20 @@
   })();
 
   /* ================= Hlavička: vidět, jestli jsem přihlášen(a) ================= */
+  /* ================= Zachycení referral kódu z URL (?ref=uzivatelske_jmeno) =================
+     Uloží se jen při PRVNÍM zjištění (pozdější návštěva bez parametru kód
+     nesmaže) -- propojení se zvoucím účtem proběhne až po přihlášení/registraci,
+     viz headerAuthWidget() níže. */
+  (function captureReferralCode() {
+    try {
+      const params = new URLSearchParams(location.search);
+      const ref = params.get('ref');
+      if (ref && !localStorage.getItem('kp_ref_code_v1')) {
+        localStorage.setItem('kp_ref_code_v1', ref.trim().toLowerCase());
+      }
+    } catch (e) {}
+  })();
+
   (function headerAuthWidget() {
     const box = document.getElementById('headerAuthWidget');
     if (!box) return;
@@ -2645,12 +2659,42 @@
       }
     }
 
+    // Propojí nově přihlášený účet se zvoucím (?ref=) kódem uloženým v tomto
+    // prohlížeči, pokud nějaký čeká -- jednorázově (kp_ref_linked_v1), a jen
+    // pro čerstvě založené účty (do 24 h), ať se starší účet zpětně "nepřipíše"
+    // jen proto, že ve stejném prohlížeči někdy později otevře pozvánkový odkaz.
+    function linkReferralIfPending(user, profile) {
+      try {
+        if (localStorage.getItem('kp_ref_linked_v1')) return;
+        const refCode = localStorage.getItem('kp_ref_code_v1');
+        if (!refCode) { localStorage.setItem('kp_ref_linked_v1', '1'); return; }
+        if (profile && profile.username && profile.username.toLowerCase() === refCode) {
+          localStorage.setItem('kp_ref_linked_v1', '1');
+          return;
+        }
+        if (profile && profile.created_at) {
+          const ageMs = Date.now() - new Date(profile.created_at).getTime();
+          if (ageMs > 24 * 3600 * 1000) { localStorage.setItem('kp_ref_linked_v1', '1'); return; }
+        }
+        // ilike (ne eq) -- refCode je vždy malými písmeny (viz captureReferralCode),
+        // ale skutečná uživatelská jména mají velká/malá písmena jak si je kdo zvolil.
+        kpSbSelect('profiles', 'username=ilike.' + encodeURIComponent(refCode) + '&select=id').then(function (rows) {
+          const referrer = rows && rows[0];
+          if (!referrer) { localStorage.setItem('kp_ref_linked_v1', '1'); return; }
+          kpSbInsertAuth('user_referrals', { referred_id: user.id, referrer_id: referrer.id }, true)
+            .then(function () { localStorage.setItem('kp_ref_linked_v1', '1'); })
+            .catch(function () { localStorage.setItem('kp_ref_linked_v1', '1'); });
+        }).catch(function () { localStorage.setItem('kp_ref_linked_v1', '1'); });
+      } catch (e) {}
+    }
+
     const user = kpAuth.currentUser();
     if (!user) { renderLoggedOut(); return; }
     // hned zobraz odhad (jméno z e-mailu), aby políčko nikdy nebylo prázdné, pak doplň profil
     renderLoggedIn(user, null);
     kpAuth.getMyProfile().then(function (profile) {
       if (profile) renderLoggedIn(user, profile);
+      linkReferralIfPending(user, profile);
     }).catch(function () { /* necháme viditelný odhad z e-mailu */ });
   })();
 
@@ -5207,6 +5251,53 @@
           }).join('');
         }).catch(function () {
           favListEl.innerHTML = '<p class="text-xs text-slate-500 italic">' + (isEn ? 'Could not load favorites.' : 'Oblíbené se nepodařilo načíst.') + '</p>';
+        });
+      }
+
+      const refTitleEl = document.getElementById('profileReferralTitle');
+      if (refTitleEl) refTitleEl.innerHTML = '<i class="fa-solid fa-user-group mr-1.5 text-emerald-400"></i>' + (isEn ? 'Invite a friend' : 'Pozvi kamaráda');
+      const refDescEl = document.getElementById('profileReferralDesc');
+      if (refDescEl) refDescEl.textContent = isEn ? 'Share your link -- you\'ll see here who signed up through it.' : 'Sdílej svůj odkaz -- uvidíš tu, kdo se přes něj zaregistroval.';
+      const refLinkInput = document.getElementById('profileReferralLink');
+      const refListEl = document.getElementById('profileReferralList');
+      if (refLinkInput && profile.username) {
+        refLinkInput.value = location.origin + '/index.html?ref=' + encodeURIComponent(profile.username);
+      }
+      const refCopyBtn = document.getElementById('profileReferralCopyBtn');
+      if (refCopyBtn && !refCopyBtn.dataset.wired) {
+        refCopyBtn.dataset.wired = '1';
+        refCopyBtn.addEventListener('click', function () {
+          if (!refLinkInput || !refLinkInput.value) return;
+          (navigator.clipboard ? navigator.clipboard.writeText(refLinkInput.value) : Promise.reject()).then(function () {
+            refCopyBtn.innerHTML = '<i class="fa-solid fa-check"></i>';
+            setTimeout(function () { refCopyBtn.innerHTML = '<i class="fa-solid fa-copy"></i>'; }, 1500);
+          }).catch(function () { refLinkInput.select(); });
+        });
+      }
+      if (refListEl) {
+        refListEl.innerHTML = '<p class="text-xs text-slate-500 italic">' + (isEn ? 'Loading…' : 'Načítám…') + '</p>';
+        kpSbSelectAuth('user_referrals', 'referrer_id=eq.' + user.id + '&select=referred_id,created_at&order=created_at.desc').then(function (rows) {
+          if (!rows.length) {
+            refListEl.innerHTML = '<p class="text-xs text-slate-500 italic">' + (isEn ? 'Nobody has signed up with your link yet.' : 'Zatím se přes tvůj odkaz nikdo nezaregistroval.') + '</p>';
+            return;
+          }
+          const ids = rows.map(function (r) { return r.referred_id; }).join(',');
+          kpSbSelect('profiles', 'id=in.(' + ids + ')&select=id,username,avatar_url').then(function (people) {
+            const byId = {}; people.forEach(function (p) { byId[p.id] = p; });
+            refListEl.innerHTML = rows.map(function (r) {
+              const p = byId[r.referred_id];
+              const name = (p && p.username) || '—';
+              const avatar = (p && p.avatar_url)
+                ? '<img src="' + kpEscapeHtml(p.avatar_url) + '" class="w-6 h-6 rounded-full object-cover bg-slate-800 shrink-0" loading="lazy" decoding="async">'
+                : '<span class="w-6 h-6 rounded-full bg-slate-800 flex items-center justify-center text-slate-500 text-[10px] shrink-0"><i class="fa-solid fa-user"></i></span>';
+              return '<div class="flex items-center gap-2 px-3 py-2 rounded-xl bg-slate-900/60 border border-brand-border text-sm text-slate-200">' +
+                avatar + '<span class="truncate">' + kpEscapeHtml(name) + '</span></div>';
+            }).join('');
+          }).catch(function () {
+            refListEl.innerHTML = '<p class="text-xs text-slate-500 italic">' + (isEn ? 'You invited ' + rows.length + ' people.' : 'Pozval(a) jsi ' + rows.length + ' lidí.') + '</p>';
+          });
+        }).catch(function () {
+          refListEl.innerHTML = '<p class="text-xs text-slate-500 italic">' + (isEn ? 'Could not load invited friends.' : 'Pozvané kamarády se nepodařilo načíst.') + '</p>';
         });
       }
 
